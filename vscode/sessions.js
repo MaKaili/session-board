@@ -113,20 +113,33 @@ function folderChildren(folder) {
 
 const providerNames = {codex: "Codex", claude: "Claude Code"};
 
-async function openSession(vscode, session) {
-  const {provider, id, vscodeUri} = session;
-  if (!vscodeUri || !/^[A-Za-z0-9_-]+$/.test(id) || !["codex", "claude"].includes(provider)) {
-    throw new Error("这条记录缺少有效的原生会话 ID，仍可移动分组。");
-  }
-
+/** 找到当前环境中负责对话的扩展，供侧栏和分屏共用。 */
+function providerExtension(vscode, provider) {
+  if (!Object.hasOwn(providerNames, provider)) throw new Error("不支持此会话来源。");
   const extensionId = provider === "codex" ? "openai.chatgpt" : "anthropic.claude-code";
   const extension = vscode.extensions.getExtension(extensionId);
   if (!extension) {
     throw new Error("请在当前环境中安装并启用 " + providerNames[provider] + " 扩展。");
   }
+  return extension;
+}
+
+/** 跳转前检查原生 ID，禁止把标题、备注或链接中的参数传给对话扩展。 */
+function checkSession(session) {
+  if (!session?.vscodeUri || typeof session.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(session.id)) {
+    throw new Error("这条记录缺少有效的原生会话 ID，仍可移动分组。");
+  }
+}
+
+/** 按看板的单击操作打开原会话。 */
+async function openSession(vscode, session) {
+  checkSession(session);
+  const {provider, id} = session;
+  const extension = providerExtension(vscode, provider);
   if (provider === "codex") {
     // Codex's URI handler focuses its sidebar and queues the route until ready.
     // Its openSidebar command alone cannot select a conversation.
+    const extensionId = "openai.chatgpt";
     const route = vscode.Uri.from({scheme: vscode.env.uriScheme, authority: extensionId, path: "/local/" + id});
     // On desktop, bind the callback to this window (including Remote SSH).
     // Web workbenches handle the original app URI directly in the current tab.
@@ -147,4 +160,4 @@ async function openSession(vscode, session) {
   return vscode.commands.executeCommand(command, id);
 }
 
-module.exports = {Backend, groupSessions, folderChildren, openSession, providerNames};
+module.exports = {Backend, groupSessions, folderChildren, openSession, providerNames, providerExtension, checkSession};

@@ -1,6 +1,6 @@
 # 本地会话看板
 
-在 VS Code 原生侧栏或浏览器里整理 Codex 和 Claude Code 会话。两个入口复用 Python 3.9+ 读取程序和同一用户的默认 SQLite 分组库，无需单独的数据库服务。
+在 VS Code 原生侧栏或浏览器里整理 Codex 和 Claude Code 会话。VS Code 还可以在同一屏幕上同时操作多个独立对话。两个入口复用 Python 3.9+ 读取程序和同一用户的默认 SQLite 分组库，无需单独的数据库服务。
 
 「未分组」按会话的最近更新时间倒序排列。默认显示 20 条，点击列表末尾的「加载更多」每次再显示 20 条，直至全部显示。其他功能分组不分页。搜索覆盖全部匹配的会话，包括尚未显示的记录。首次启动仍会扫描全部日志以建立内存索引。
 
@@ -15,6 +15,12 @@
 5. 扩展按需启动 Python 子进程，通过标准输入输出传递会话元数据和分组操作。无需常驻服务、浏览器或端口转发。解释器查找失败时，在当前机器的设置里填写 `sessionBoard.pythonPath`。
 
 原生侧栏默认读取当前环境。要一并显示挂载目录的会话，在 VS Code 远程设置里添加 `"sessionBoard.homes": { "web-dev": "~/mnt/web-dev" }`，相当于网页版的 `--home web-dev=~/mnt/web-dev`。可按来源名搜索。挂载目录只用于读取和整理会话，跳转时不会自动切换项目或容器。更多说明见[侧栏文档](vscode/README.md)。
+
+### 在一个屏幕上同时对话
+
+点击看板标题栏的分屏图标，或从命令面板运行「会话看板: 分屏对话…」。可以直接新建左右两格、上下两格、左一右二或四宫格。每格都是独立的 Codex 或 Claude Code 对话，可分别输入、发送和关闭。
+
+想继续之前的工作，选择「选择已有会话…」，勾选 1 至 4 条记录后按 Enter。也可以在会话树里多选，右键点「分屏打开会话」。两个工具可以混选。拖动分隔线可以调整大小。更多用法和自动归组规则见[分屏说明](vscode/README.md#分屏对话)。
 
 ### 记录子功能和分工
 
@@ -112,7 +118,7 @@ python3 /tmp/session-board.pyz
 
 ```bash
 python3.11 vscode/build.py
-node --test vscode/sessions.test.js
+node --test vscode/*.test.js
 mkdir -p dist
 cd vscode
 npx --yes --ignore-scripts --package=@vscode/vsce@4.1.1 vsce package \

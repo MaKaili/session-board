@@ -4,6 +4,7 @@ const vscode = require("vscode");
 const {setTimeout: delay} = require("node:timers/promises");
 const { Backend, groupSessions, folderChildren, openSession, providerNames } = require("./sessions");
 const {createCodexChat} = require("./new-chat");
+const {chooseSplit, openSplit, hasNewCodexPanel} = require("./split");
 const {registerNotes} = require("./notes");
 const { window, commands, workspace } = vscode;
 const project = row => row.cwd.split(/[\\/]/).filter(Boolean).pop() || "";
@@ -86,6 +87,7 @@ function treeItem(node, icons, annotations = {}) {
   return item;
 }
 
+/** 注册会话树、编辑操作和独立对话分屏。 */
 function activate(context) {
   const makeBackend = () => {
     const config = workspace.getConfiguration("sessionBoard");
@@ -205,10 +207,23 @@ function activate(context) {
     } finally { opening.delete(key); }
   }
 
+  /** Codex 日志只标记窗口，同时有新建页时无法确定是哪一格发送的首条消息。 */
+  function stopAmbiguousGrouping() {
+    if (!pending || !hasNewCodexPanel(window.tabGroups)) return;
+    cancelNewChat();
+    window.showInformationMessage("已打开 Codex 新建页，侧栏自动归组已取消。草稿仍在，发送后可在看板手动归组。");
+  }
+
+  /** 从功能分组新建侧栏对话，只有能确认归属时才自动移动。 */
   async function newChat(group) {
     const target = data.groups.find(g => g.id === group?.id);
     if (!target) throw new Error("请从功能分组新建会话。");
     cancelNewChat();
+    if (hasNewCodexPanel(window.tabGroups)) {
+      await commands.executeCommand("chatgpt.newChat");
+      window.showInformationMessage("另有 Codex 新建页，无法确定哪一格会先发送。请在发送后手动归组。");
+      return;
+    }
     const controller = new AbortController();
     const {signal} = controller;
     pending = {groupId: target.id, controller};
@@ -315,10 +330,11 @@ function activate(context) {
       paging = false;
     }
   });
-  register("search", async () => {
+  /** 搜索共用完整索引，分屏只列出当前环境可打开的对话。 */
+  async function sessionChoices(split) {
     const all = await backend.request({action: "search"});
     const groupNames = new Map(all.groups.flatMap(g => g.keys.map(key => [key, g.name])));
-    const items = all.sessions.filter(s => s.vscodeUri).map(row => {
+    const items = all.sessions.filter(s => s.vscodeUri && (!split || s.sources.includes("当前环境"))).map(row => {
       const {description, note} = all.annotations?.[row.key] ?? {};
       return {
         label: clean(description || row.title), row,
@@ -327,6 +343,7 @@ function activate(context) {
         detail: clean([note, description && row.title, row.cwd, row.branch, row.model, row.id].filter(Boolean).join(" · ")),
       };
     });
+    if (split) return items;
     for (const group of all.groups) {
       for (const item of group.items ?? []) items.push({
         label: item.title, row: {...item, groupId: group.id},
@@ -335,11 +352,44 @@ function activate(context) {
         detail: clean(item.note),
       });
     }
-    const pick = await window.showQuickPick(items, {
+    return items;
+  }
+
+  register("search", async () => {
+    const pick = await window.showQuickPick(await sessionChoices(false), {
       placeHolder: "搜索会话、子功能、备注、事项、来源、项目、分支或 ID", matchOnDescription: true, matchOnDetail: true,
     });
     if (pick) await (pick.row.groupId ? openNote(pick.row) : open(pick.row));
   });
+  /** 跨分页多选历史对话，不把文字事项和远端挂载记录交给聊天扩展。 */
+  async function pickSessions() {
+    const items = await sessionChoices(true);
+    if (!items.length) throw new Error("当前环境还没有可分屏的历史会话，可从分屏菜单新建。");
+    const picked = await window.showQuickPick(items, {
+      title: "分屏打开已有会话", placeHolder: "勾选 1 至 4 条会话，按 Enter 打开",
+      canPickMany: true, matchOnDescription: true, matchOnDetail: true,
+    });
+    return picked?.map(item => item.row);
+  }
+
+  let splitting = false;
+  /** 一次只调整一组分栏，防止连续点击时两个布局争用当前焦点。 */
+  async function split(request) {
+    if (!request || splitting) return;
+    splitting = true;
+    try {
+      await openSplit(vscode, request);
+    } finally {
+      splitting = false;
+    }
+  }
+
+  register("split", async () => split(await chooseSplit(vscode, pickSessions)));
+  register("splitSelected", (row, selected) => {
+    const rows = selected?.some(s => s.key === row.key) ? selected : [row];
+    return split({sessions: rows.filter(s => s.key)});
+  });
+  register("splitBelow", row => split({sessions: [row], below: true}));
   register("create", () => nameGroup(data.revision));
   register("newChat", newChat);
   register("rename", group => nameGroup(data.revision, group));
@@ -370,6 +420,7 @@ function activate(context) {
   context.subscriptions.push(
     commands.registerCommand("sessionBoard.refresh", refresh),
     commands.registerCommand("sessionBoard.cancelNewChat", cancelNewChat),
+    window.tabGroups.onDidChangeTabs(stopAmbiguousGrouping),
     view.onDidChangeCheckboxState(async event => {
       try {
         for (const [row, state] of event.items) {

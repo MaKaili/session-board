@@ -1,8 +1,8 @@
 {
   "name": "session-board",
   "displayName": "会话看板 · Session Board",
-  "description": "按功能整理会话。单击 Codex 会话切换到原有侧栏，Claude Code 会话在编辑区打开。",
-  "version": "0.1.6",
+  "description": "按功能整理 Codex 和 Claude Code 会话，在同一屏幕上并排打开多个独立对话。",
+  "version": "0.2.0",
   "publisher": "local-session-board",
   "private": true,
   "engines": { "vscode": "^1.90.0" },
@@ -13,7 +13,7 @@
   },
   "main": "./extension.js",
   "activationEvents": ["onFileSystem:session-board-note"],
-  "files": ["extension.js", "sessions.js", "new-chat.js", "notes.js", "board.pyz", "board.svg"],
+  "files": ["extension.js", "sessions.js", "split.js", "new-chat.js", "notes.js", "board.pyz", "board.svg"],
   "contributes": {
     "viewsContainers": {
       "activitybar": [
@@ -40,6 +40,9 @@
       }
     },
     "commands": [
+      { "command": "sessionBoard.split", "category": "会话看板", "title": "分屏对话…", "icon": "$(split-horizontal)" },
+      { "command": "sessionBoard.splitSelected", "title": "分屏打开会话", "icon": "$(split-horizontal)" },
+      { "command": "sessionBoard.splitBelow", "title": "在下方打开会话", "icon": "$(split-vertical)" },
       { "command": "sessionBoard.search", "category": "会话看板", "title": "搜索并打开会话", "icon": "$(search)" },
       { "command": "sessionBoard.create", "category": "会话看板", "title": "新建功能", "icon": "$(new-folder)" },
       { "command": "sessionBoard.newChat", "title": "新建 Codex 会话", "icon": "$(add)" },
@@ -59,11 +62,15 @@
     ],
     "menus": {
       "view/title": [
+        { "command": "sessionBoard.split", "when": "view == sessionBoard.sessions", "group": "navigation@0" },
         { "command": "sessionBoard.search", "when": "view == sessionBoard.sessions", "group": "navigation@1" },
         { "command": "sessionBoard.create", "when": "view == sessionBoard.sessions", "group": "navigation@2" },
         { "command": "sessionBoard.refresh", "when": "view == sessionBoard.sessions", "group": "navigation@3" }
       ],
       "view/item/context": [
+        { "command": "sessionBoard.splitSelected", "when": "view == sessionBoard.sessions && viewItem == session", "group": "inline@0" },
+        { "command": "sessionBoard.splitSelected", "when": "view == sessionBoard.sessions && viewItem == session", "group": "navigation@0" },
+        { "command": "sessionBoard.splitBelow", "when": "view == sessionBoard.sessions && viewItem == session && !listMultiSelection", "group": "navigation@1" },
         { "command": "sessionBoard.newChat", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "inline@1" },
         { "command": "sessionBoard.addItem", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "inline@2" },
         { "command": "sessionBoard.newChat", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "navigation@0" },
@@ -82,6 +89,8 @@
         { "command": "sessionBoard.delete", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "delete" }
       ],
       "commandPalette": [
+        { "command": "sessionBoard.splitSelected", "when": "false" },
+        { "command": "sessionBoard.splitBelow", "when": "false" },
         { "command": "sessionBoard.newChat", "when": "false" },
         { "command": "sessionBoard.addItem", "when": "false" },
         { "command": "sessionBoard.editItem", "when": "false" },
