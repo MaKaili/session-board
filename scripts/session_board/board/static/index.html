@@ -35,6 +35,7 @@
         <div class="line">
           <h1 id="listTitle">全部会话</h1>
           <span id="resultCount"></span>
+          <button id="addItem" class="quiet" data-icon="checks" hidden>添加事项</button>
           <button id="layout" class="quiet" data-icon="layers" hidden>按功能</button>
           <button id="multi" class="quiet" data-icon="checks">多选</button>
         </div>
@@ -45,7 +46,7 @@
             <button data-provider="claude" data-icon="claude">Claude Code</button>
           </div>
           <label class="search" data-icon="search">
-            <input type="search" id="query" placeholder="搜索会话、项目或分支" autocomplete="off" aria-label="搜索会话、项目或分支">
+            <input type="search" id="query" placeholder="搜索会话、备注或事项" autocomplete="off" aria-label="搜索会话、子功能、备注、事项、项目或分支">
             <kbd>/</kbd>
           </label>
         </div>

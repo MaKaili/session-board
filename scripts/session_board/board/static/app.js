@@ -22,10 +22,11 @@ const paths = {
   shield: "M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8 12l3 3 5-6",
   branch: "M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm12-6a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0q0 9-9 9",
   copy: "M8 8h13v13H8zM15 5V3H3v12h2",
+  edit: "m4 16 12-12 4 4-12 12H4z M14 6l4 4",
 };
 const providerName = {codex: "Codex", claude: "Claude Code"};
 
-function icon(name, color = "") {
+function icon(name, color = "", stroke = "currentColor") {
   let drawing = `<path d="${paths[name]}"/>`;
   if (name === "claude") {
     drawing = Array.from({length: 14}, (_, i) =>
@@ -35,7 +36,7 @@ function icon(name, color = "") {
     drawing = Array.from({length: 6}, (_, i) =>
       `<path transform="rotate(${i*60} 12 12)" stroke-width="1.65" d="M8.54 14V7.1l4.71-2.72A6 6 0 0 1 21.7 12"/>`).join("");
   }
-  return `<svg class="i-${name} ${color}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  return `<svg class="i-${name} ${color}" viewBox="0 0 24 24" fill="none" stroke="${stroke}"
       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${drawing}</svg>`;
 }
 for (const el of document.querySelectorAll("[data-icon]")) el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon));
@@ -56,6 +57,8 @@ function day(date) {
 
 let board = {sessions: [], groups: [], sources: []};
 let groups = new Map(), membership = new Map(), visible = [];
+const inboxPageSize = 20;
+let inboxLimit = inboxPageSize, inboxRemaining = 0;
 let view = "all", environment = "", provider = "", multi = false;
 let byFeature = true;
 const collapsed = new Set();
@@ -63,7 +66,11 @@ const checked = new Set();
 let dragKeys = [];
 let busy = false, syncing = false, toastTimer;
 const groupIcon = id => icon("folder", "color" + (board.groups.findIndex(g => g.id === id) % 5));
-const envIcon = name => icon(board.sources.find(s => s.name === name)?.kind || "local");
+function envIcon(name) {
+  const source = board.sources.find(s => s.name === name);
+  const color = source?.colors?.dark;
+  return icon(source?.kind || "local", "env-icon", /^#[0-9a-f]{6}$/i.test(color) ? color : "currentColor");
+}
 const groupOf = s => membership.get(s.key) || "inbox";
 const inEnv = s => !environment || s.sources.includes(environment);
 
@@ -84,7 +91,7 @@ async function sync(force = false) {
   $("refresh").disabled = true;
   try {
     const data = await api("/api/board");
-    if (busy || data.revision < board.revision) return;
+    if (busy || $("modal").open || data.revision < board.revision) return;
     const warn = data.sources.some(s => s.warnings.length);
     $("sync").classList.toggle("warn", warn);
     $("sync").textContent = warn ? "请检查数据源" : "同步于 " + clock(new Date());
@@ -135,7 +142,8 @@ function filter(reset) {
   const q = $("query").value.trim().toLowerCase();
   if (q) collapsed.clear();
   visible = board.sessions.filter(s => inEnv(s) && (view === "all" || view === groupOf(s)) &&
-    (!provider || provider === s.provider) && (!q || [s.title, s.cwd, s.branch, s.id, s.model, ...s.sources]
+    (!provider || provider === s.provider) && (!q || [s.title, s.cwd, s.branch, s.id, s.model, ...s.sources,
+      ...Object.values(board.annotations?.[s.key] ?? {})]
       .some(value => value.toLowerCase().includes(q))));
   $("layout").hidden = view !== "all" || !board.groups.length;
   $("layout").setAttribute("aria-pressed", byFeature);
@@ -148,39 +156,52 @@ function filter(reset) {
     visible.sort((a, b) => order.get(groupOf(a)) - order.get(groupOf(b)));
   }
 
-  if (reset) $("sessions").scrollTop = 0;
+  if (reset) {
+    inboxLimit = inboxPageSize;
+    $("sessions").scrollTop = 0;
+  }
+  // Filter the full index first. The grouped layout always puts the inbox last.
+  inboxRemaining = 0;
+  if (view === "inbox" || grouped() || !board.groups.length) {
+    const inboxCount = visible.filter(s => groupOf(s) === "inbox").length;
+    inboxRemaining = Math.max(0, inboxCount - inboxLimit);
+    if (inboxRemaining) visible.length -= inboxRemaining;
+  }
   drawList();
 }
 function grouped() {
   return byFeature && !$("layout").hidden;
 }
-function featureHeader(id) {
+function featureHeader(id, items = []) {
   const group = groups.get(id);
-  const count = visible.filter(s => groupOf(s) === id).length;
+  let count = visible.filter(s => groupOf(s) === id).length + (id === "inbox" ? inboxRemaining : 0);
+  if (items.length) count += " 会话 · " + items.filter(i => i.done).length + "/" + items.length + " 事项";
   return `<button class="feature-header" data-fold="${id}" aria-expanded="${!collapsed.has(id)}">
     ${icon("chevron")}${group ? groupIcon(id) : icon("inbox")}${label(group?.name || "未分组")}<span class="count">${count}</span></button>`;
 }
 function sessionRow(s, index) {
   const group = groups.get(groupOf(s));
+  const {description, note} = board.annotations?.[s.key] ?? {};
   const source = environment || s.sources.join(" / ");
   const date = new Date(s.updated);
   const stamp = grouped() && day(date) !== "今天" ?
     date.toLocaleDateString("zh-CN", {month:"numeric",day:"numeric"}) : clock(date);
   const active = multi && checked.has(s.key);
   const check = multi ? `<span class="check">${active ? icon("check") : ""}</span>` : "";
-  const hint = `在 VS Code 中打开 ${providerName[s.provider]} 会话 · ${source} · ${s.cwd}`;
+  const hint = [note, s.title, `在 VS Code 中打开 ${providerName[s.provider]} 会话 · ${source} · ${s.cwd}`].filter(Boolean).join("\n");
   const attributes = `class="session" draggable="true" data-index="${index}"`;
   const content = `${check}${icon(s.provider)}
     <span class="session-name">
-      <span class="session-title">${label(s.title)}${s.vscodeUri && !multi ? icon("external") : ""}</span>
+      <span class="session-title">${label(description || s.title)}${s.vscodeUri && !multi ? icon("external") : ""}</span>
       <span class="subline">
+        ${note ? icon("edit") + label(note) : description ? label(s.title) : ""}
         ${project(s) ? icon("folder") + label(project(s)) : ""}
         ${s.branch ? icon("branch") + label(s.branch) : ""}
         ${group && !grouped() ? groupIcon(group.id) + label(group.name) : ""}
       </span>
     </span>
     <span class="origin">
-      <span>${envIcon(environment || s.sources[0])}${label(source)}</span>
+      <span>${(environment ? [environment] : s.sources).map(envIcon).join("")}${label(source)}</span>
       <span class="model">${label(s.model || providerName[s.provider])}</span>
     </span>
     <time title="${date.toLocaleString()}">${stamp}</time>`;
@@ -189,32 +210,78 @@ function sessionRow(s, index) {
     <button ${attributes} aria-pressed="${active}">${content}</button></div>`;
   const entry = s.vscodeUri ?
     `<a ${attributes} href="${escapeHTML(s.vscodeUri)}" title="${escapeHTML(hint)}"
-        aria-label="在 VS Code 中打开 ${escapeHTML(s.title)}" referrerpolicy="no-referrer">${content}</a>` :
+        aria-label="在 VS Code 中打开 ${escapeHTML(description || s.title)}" referrerpolicy="no-referrer">${content}</a>` :
     `<div ${attributes} aria-disabled="true">${content}<span class="missing-id">无有效 ID</span></div>`;
   const action = (key, glyph, text) => `<button class="iconbtn" data-action="${key}" data-index="${index}"
     title="${text}" aria-label="${text}">${icon(glyph)}</button>`;
   return `<div class="session-row">${entry}
     <div class="row-actions">
+      ${action("annotate", "edit", "编辑子功能描述与备注")}
       ${s.vscodeUri ? action("link", "link", "复制 VS Code 链接") : ""}
       ${action("id", "copy", "复制会话 ID")}
       ${action("assign", "folder", "移动到功能")}
     </div></div>`;
 }
+
+function itemRow(groupId, item) {
+  return `<div class="session-row task" data-group="${groupId}" data-item="${item.id}">
+      <button class="iconbtn" data-action="toggle" role="checkbox" aria-checked="${item.done}"
+        aria-label="完成 ${escapeHTML(item.title)}"><span class="check">${item.done ? icon("check") : ""}</span></button>
+      <button class="task-title" data-action="editItem">
+        ${label(item.title)}${item.note ? '<span class="subline">' + label(item.note) + '</span>' : ""}
+      </button>
+    </div>`;
+}
 function drawList() {
-  let previous = "";
-  $("resultCount").textContent = visible.length;
+  const query = $("query").value.trim().toLowerCase();
+  const tasks = new Map();
+  for (const group of board.groups) {
+    if (multi || provider || environment || !group.items) continue;
+    if (group.id !== view && !(view === "all" && (grouped() || query))) continue;
+    const items = group.items.filter(item => [item.title, item.note].some(value => value.toLowerCase().includes(query)));
+    if (items.length) tasks.set(group.id, items);
+  }
+  $("addItem").hidden = !groups.has(view) || multi;
+  $("resultCount").textContent = inboxRemaining
+    ? visible.length + " / " + (visible.length + inboxRemaining) : visible.length;
   $("sessions").classList.toggle("multi", multi);
-  $("sessions").innerHTML = visible.map((s, index) => {
-    const heading = grouped() ? groupOf(s) : day(new Date(s.updated));
-    let separator = "";
-    if (previous !== heading) separator = grouped() ? featureHeader(heading) : `<div class="day">${heading}</div>`;
-    previous = heading;
-    if (grouped() && collapsed.has(heading)) return separator;
-    return separator + sessionRow(s, index);
-  }).join("") || `<div class="empty">${icon("inbox")}
+  function section(id, sessions = "") {
+    const items = tasks.get(id) || [];
+    const header = view === id ? "" : featureHeader(id, items);
+    if (header && collapsed.has(id)) return header;
+    const rows = done => items.filter(i => i.done === done).map(i => itemRow(id, i)).join("");
+    return header + rows(false) + sessions + rows(true);
+  }
+  let contents;
+  if (grouped()) {
+    const sections = new Map();
+    visible.forEach((s, index) => {
+      const id = groupOf(s);
+      if (!sections.has(id)) sections.set(id, []);
+      if (!collapsed.has(id)) sections.get(id).push(sessionRow(s, index));
+    });
+    for (const id of tasks.keys()) if (!sections.has(id)) sections.set(id, []);
+    const ids = [...sections.keys()].filter(id => id !== "inbox");
+    if (sections.has("inbox")) ids.push("inbox");
+    contents = ids.map(id => section(id, sections.get(id).join(""))).join("");
+  } else {
+    let previous = "";
+    const sessions = visible.map((s, index) => {
+      const heading = day(new Date(s.updated));
+      const separator = previous === heading ? "" : `<div class="day">${heading}</div>`;
+      previous = heading;
+      return separator + sessionRow(s, index);
+    }).join("");
+    contents = groups.has(view) ? section(view, sessions) : [...tasks.keys()].map(id => section(id)).join("") + sessions;
+  }
+  $("sessions").innerHTML = contents || `<div class="empty">${icon("inbox")}
     ${!board.sessions.length ? '未找到会话<button class="border" id="showSources">检查数据源</button>' :
       groups.has(view) && !membershipHas(view) ? '还没有会话<button class="border" id="addSessions">从全部会话中选择</button>' :
       '没有符合条件的会话<button class="border" id="clear">清除筛选</button>'}</div>`;
+  if (inboxRemaining && !(grouped() && collapsed.has("inbox"))) {
+    $("sessions").insertAdjacentHTML("beforeend", `<button class="border" id="loadMore">
+      ${icon("chevron")}加载更多<span>剩余 ${inboxRemaining} 条</span></button>`);
+  }
   $("multi").innerHTML = icon(multi ? "close" : "checks") + (multi ? "取消" : "多选");
   $("batch").hidden = !multi;
   $("selection").textContent = "已选 " + checked.size + " 条";
@@ -265,10 +332,41 @@ function groupDialog(group = null, keys = []) {
     save({action: group ? "rename" : "create", id: group?.id, name: $("name").value, keys});
   };
   if (group) $("removeGroup").onclick = () => {
-    modal("删除功能", `<p>删除「${escapeHTML(group.name)}」后，相关会话会回到未分组。原始对话会保留。</p>
+    modal("删除功能", `<p>删除「${escapeHTML(group.name)}」后，相关会话会回到未分组，子功能描述和会话备注会保留。
+      ${group.items?.length ? group.items.length + " 条事项及其备注将一并删除。" : ""}</p>
       <div class="line"><button id="cancel">取消</button><button class="border danger" id="confirm">确认删除</button></div>`);
     $("cancel").onclick = () => $("modal").close();
-    $("confirm").onclick = () => save({action: "delete", id: group.id});
+    $("confirm").onclick = () => save({action: "delete", id: group.id, deleteItems: !!group.items?.length});
+  };
+}
+
+function noteDialog({session, group, item}) {
+  const annotation = board.annotations?.[session?.key];
+  const title = session ? annotation?.description : item?.title;
+  const note = session ? annotation?.note : item?.note;
+  modal(session ? "子功能描述与备注" : item ? "编辑事项" : "添加文字事项", `
+    <p>${escapeHTML(session?.title ?? group.name)}</p>
+    <form id="noteForm">
+      <label>${session ? "子功能描述" : "事项"}<input id="subject" maxlength="160" autocomplete="off"
+        ${session ? "" : "required"} placeholder="${session ? "留空显示原始标题" : "例如，小陈负责压测，周五跟进"}"
+        value="${escapeHTML(title ?? "")}"></label>
+      <label>备注<textarea id="note" rows="6" maxlength="32000" placeholder="进展、待确认的问题、下一步…"></textarea></label>
+      <div class="line">${item ? '<button class="danger" type="button" id="removeItem">删除事项</button>' : "<span></span>"}
+        <button type="submit" class="primary">保存</button></div>
+    </form>`);
+  $("note").value = note ?? "";
+  $("subject").focus();
+  $("noteForm").onsubmit = event => {
+    event.preventDefault();
+    const subject = $("subject").value;
+    const text = $("note").value;
+    if (session) return save({action: "annotate", keys: [session.key], description: subject, note: text});
+    save({action: item ? "updateItem" : "addItem", id: group.id, itemId: item?.id, title: subject, note: text});
+  };
+  if (item) $("removeItem").onclick = () => {
+    if (confirm("删除事项「" + item.title + "」及其备注？")) {
+      save({action: "deleteItem", id: group.id, itemId: item.id});
+    }
   };
 }
 function moveDialog(keys) {
@@ -292,14 +390,20 @@ async function save(change) {
       method: "POST", headers: {"Content-Type":"application/json"},
       body: JSON.stringify({...change, revision: board.revision}),
     });
-    Object.assign(board, result);
+    Object.assign(board, {annotations: {}}, result);
+    if (change.action === "addItem") {
+      environment = provider = $("query").value = "";
+      document.querySelectorAll("[data-provider]").forEach(b => b.classList.toggle("active", !b.dataset.provider));
+      $("sessions").scrollTop = 0;
+    }
     $("modal").close();
     multi = false;
     checked.clear();
     document.body.classList.remove("nav-open");
     render();
     toast(change.action === "move" ? "已移动 " + change.keys.length + " 条会话" :
-      ({create:"功能已创建", delete:"功能已删除", rename:"功能已重命名"})[change.action]);
+      ({create:"功能已创建", delete:"功能已删除", rename:"功能已重命名", annotate:"子功能描述与备注已保存",
+        addItem:"已添加事项", updateItem:"事项已更新", deleteItem:"事项已删除"})[change.action]);
   } catch (err) {
     if ($("modal").open) $("error").textContent = err.message;
     else toast(err.message);
@@ -334,6 +438,13 @@ $("tabs").onclick = event => {
 $("sessions").onclick = event => {
   const b = event.target.closest("button");
   if (!b) return;
+  if (b.id === "loadMore") {
+    const firstNew = visible.length;
+    inboxLimit += inboxPageSize;
+    filter(false);
+    $("sessions").querySelector(`.session[data-index="${firstNew}"]`)?.focus({preventScroll: true});
+    return;
+  }
   if (b.hasAttribute("data-fold")) {
     const id = b.dataset.fold;
     if (collapsed.has(id)) collapsed.delete(id);
@@ -342,6 +453,15 @@ $("sessions").onclick = event => {
     return;
   }
   if (b.id === "clear") return resetFilters();
+  const task = b.closest("[data-item]");
+  if (task) {
+    const group = groups.get(task.dataset.group);
+    const item = group.items.find(i => i.id === task.dataset.item);
+    if (b.dataset.action === "toggle") {
+      return save({action: "updateItem", id: group.id, itemId: item.id, done: !item.done});
+    }
+    return noteDialog({group, item});
+  }
   if (b.id === "showSources") return sourceDialog();
   if (b.id === "addSessions") {
     multi = true;
@@ -350,6 +470,7 @@ $("sessions").onclick = event => {
     return;
   }
   const s = visible[b.dataset.index];
+  if (b.dataset.action === "annotate") return noteDialog({session: s});
   if (b.dataset.action === "assign") return moveDialog([s.key]);
   if (b.dataset.action === "link") return copy(s.vscodeUri);
   if (b.dataset.action === "id") return copy(s.id);
@@ -396,6 +517,7 @@ $("selectAll").onclick = () => {
 $("move").onclick = () => moveDialog([...checked]);
 $("query").oninput = () => filter(true);
 $("newGroup").onclick = $("create").onclick = () => groupDialog();
+$("addItem").onclick = () => noteDialog({group: groups.get(view)});
 $("close").onclick = () => $("modal").close();
 $("sources").onclick = sourceDialog;
 $("refresh").onclick = () => sync(true);

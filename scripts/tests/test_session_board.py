@@ -19,6 +19,7 @@ from scripts.session_board.board.server import (
     Handler,
     Source,
     ThreadingHTTPServer,
+    source_colors,
 )
 
 
@@ -62,6 +63,22 @@ class BoardTest(unittest.TestCase):
             Source("dev", "mount", str(self.dev)),
         ]
         self.board = Board(self.sources, self.directory)
+
+    def test_environment_colors_stable_across_tools_order_and_palette_overflow(self):
+        sources = [Source("宿主机", "local"), Source("rag-dev", "mount")]
+        sources.extend(Source(f"dev-{i}", "docker") for i in range(20))
+        colors = source_colors(sources)
+        self.assertEqual(colors, source_colors(sources[::-1]))
+        self.assertEqual(colors["宿主机"], source_colors([Source("local", "local")])["local"])
+        for theme in ("light", "dark"):
+            self.assertEqual(len({pair[theme] for pair in colors.values()}), len(sources))
+            for pair in colors.values():
+                self.assertRegex(pair[theme], r"^#[0-9a-f]{6}$")
+        snapshot = self.board.snapshot()
+        self.assertEqual(
+            {s["name"]: s["colors"] for s in snapshot["sources"]},
+            source_colors(self.sources),
+        )
 
     def test_native_history_links_follow_provider_and_session_id(self):
         for _ in range(2):
@@ -285,6 +302,70 @@ class BoardTest(unittest.TestCase):
         deleted = restarted.edit({"revision": 4, "action": "delete", "id": group["id"]})
         self.assertEqual(deleted["groups"][0]["keys"], [])
         self.assertEqual((self.codex.read_bytes(), self.claude.read_bytes()), before)
+
+    def test_upgrade_retains_membership_and_notes_follow_the_session(self):
+        self.board.snapshot()
+        before = self.codex.read_bytes()
+        key = "codex:01"
+        old = self.board.edit({"action": "create", "name": "A", "keys": [key], "revision": 0})
+        # Simulate a database created by the previous release.
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DROP TABLE feature_items")
+            db.execute("DROP TABLE session_notes")
+        board = Board(self.sources, self.directory)
+        self.assertEqual(board.snapshot()["groups"], old["groups"])
+        change = {"action": "annotate", "keys": [key]}
+        board.edit({**change, "revision": 1, "description": "  权限过滤  "})
+        saved = board.edit({**change, "revision": 2, "note": "已合并\n补测试 ✓"})
+        self.assertEqual(saved["annotations"], {
+            key: {"description": "权限过滤", "note": "已合并\n补测试 ✓"}
+        })
+        with self.assertRaises(Conflict):
+            board.edit({**change, "revision": 2, "note": "旧内容"})
+        board.edit({"action": "create", "name": "B", "keys": [key], "revision": 3})
+        board.edit({"action": "move", "id": None, "keys": [key], "revision": 4})
+        self.assertEqual(Board(self.sources, self.directory).snapshot()["annotations"], saved["annotations"])
+        board.edit({**change, "revision": 5, "description": ""})
+        cleared = board.edit({**change, "revision": 6, "note": ""})
+        self.assertFalse(cleared.get("annotations"))
+        self.assertEqual(self.codex.read_bytes(), before)
+
+    def test_items_are_independent_and_scoped_to_their_feature(self):
+        first = self.board.edit({"action": "create", "name": "A", "revision": 0})["groups"][0]["id"]
+        second = self.board.edit({"action": "create", "name": "B", "revision": 1})["groups"][1]["id"]
+        created = self.board.edit({
+            "action": "addItem", "id": first, "title": "小陈负责压测", "note": "周五跟进", "revision": 2,
+        })
+        item = created["groups"][0]["items"][0]
+        self.assertFalse(item["done"])
+        self.assertEqual(created["groups"][0]["keys"], [])
+        change = {"action": "updateItem", "id": first, "itemId": item["id"]}
+        for invalid in ({"id": second}, {"done": 1}, {"title": " "}, {"note": []}):
+            with self.assertRaises(ValueError):
+                self.board.edit({**change, **invalid, "revision": 3})
+        with self.assertRaises(ValueError):
+            self.board.edit({"action": "delete", "id": first, "revision": 3})
+        self.board.edit({**change, "title": "小陈已完成压测", "done": True, "revision": 3})
+        restored = GroupStore(self.directory).snapshot()["groups"][0]["items"]
+        self.assertEqual(restored, [{**item, "title": "小陈已完成压测", "done": True}])
+        self.board.edit({**change, "action": "deleteItem", "revision": 4})
+        self.board.edit({"action": "addItem", "id": first, "title": "二次确认", "revision": 5})
+        self.board.edit({"action": "delete", "id": first, "deleteItems": True, "revision": 6})
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM feature_items").fetchone(), (0,))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_annotation_validation_is_atomic(self):
+        self.board.snapshot()
+        for invalid in (
+            {"keys": ["codex:unknown"]}, {"keys": ["codex:01", "claude:01"]},
+            {"description": "a\nb"}, {"description": "字" * 161},
+            {"note": "x" * 32001}, {"note": 5},
+        ):
+            with self.assertRaises(ValueError):
+                self.board.edit({"action": "annotate", "revision": 0, "keys": ["codex:01"],
+                                 "note": "example", **invalid})
+        self.assertEqual(self.board.store.snapshot(), {"revision": 0, "groups": []})
 
     def test_invalid_move_does_not_change_state(self):
         self.board.snapshot()

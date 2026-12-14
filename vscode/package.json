@@ -1,0 +1,101 @@
+{
+  "name": "session-board",
+  "displayName": "会话看板 · Session Board",
+  "description": "按功能整理会话。单击 Codex 会话切换到原有侧栏，Claude Code 会话在编辑区打开。",
+  "version": "0.1.6",
+  "publisher": "local-session-board",
+  "private": true,
+  "engines": { "vscode": "^1.90.0" },
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "main": "./extension.js",
+  "activationEvents": ["onFileSystem:session-board-note"],
+  "files": ["extension.js", "sessions.js", "new-chat.js", "notes.js", "board.pyz", "board.svg"],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "session-board", "title": "会话看板", "icon": "board.svg" }
+      ]
+    },
+    "views": {
+      "session-board": [
+        { "id": "sessionBoard.sessions", "name": "会话看板", "icon": "board.svg" }
+      ]
+    },
+    "configuration": {
+      "title": "会话看板",
+      "properties": {
+        "sessionBoard.pythonPath": {
+          "type": "string", "default": "", "scope": "machine",
+          "description": "当前环境的 Python 3.9+ 可执行文件路径。留空时自动查找。"
+        },
+        "sessionBoard.homes": {
+          "type": "object", "default": {}, "scope": "machine",
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "description": "额外读取的已挂载主目录，键为来源名，值为包含 .codex 或 .claude 的绝对路径或 ~/ 路径。"
+        }
+      }
+    },
+    "commands": [
+      { "command": "sessionBoard.search", "category": "会话看板", "title": "搜索并打开会话", "icon": "$(search)" },
+      { "command": "sessionBoard.create", "category": "会话看板", "title": "新建功能", "icon": "$(new-folder)" },
+      { "command": "sessionBoard.newChat", "title": "新建 Codex 会话", "icon": "$(add)" },
+      { "command": "sessionBoard.addItem", "title": "添加文字事项…", "icon": "$(checklist)" },
+      { "command": "sessionBoard.editItem", "title": "编辑事项…", "icon": "$(edit)" },
+      { "command": "sessionBoard.deleteItem", "title": "删除事项" },
+      { "command": "sessionBoard.describe", "title": "编辑子功能描述…", "icon": "$(edit)" },
+      { "command": "sessionBoard.note", "title": "编辑备注", "icon": "$(note)" },
+      { "command": "sessionBoard.cancelNewChat", "category": "会话看板", "title": "取消新会话自动归组" },
+      { "command": "sessionBoard.refresh", "category": "会话看板", "title": "刷新", "icon": "$(refresh)" },
+      { "command": "sessionBoard.open", "title": "打开会话" },
+      { "command": "sessionBoard.loadMore", "title": "加载更多未分组会话" },
+      { "command": "sessionBoard.move", "title": "移动到功能…", "icon": "$(folder-opened)" },
+      { "command": "sessionBoard.copy", "title": "复制会话 ID" },
+      { "command": "sessionBoard.rename", "title": "重命名功能" },
+      { "command": "sessionBoard.delete", "title": "删除功能" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "sessionBoard.search", "when": "view == sessionBoard.sessions", "group": "navigation@1" },
+        { "command": "sessionBoard.create", "when": "view == sessionBoard.sessions", "group": "navigation@2" },
+        { "command": "sessionBoard.refresh", "when": "view == sessionBoard.sessions", "group": "navigation@3" }
+      ],
+      "view/item/context": [
+        { "command": "sessionBoard.newChat", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "inline@1" },
+        { "command": "sessionBoard.addItem", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "inline@2" },
+        { "command": "sessionBoard.newChat", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "navigation@0" },
+        { "command": "sessionBoard.addItem", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "navigation@1" },
+        { "command": "sessionBoard.editItem", "when": "view == sessionBoard.sessions && viewItem == item", "group": "inline@1" },
+        { "command": "sessionBoard.editItem", "when": "view == sessionBoard.sessions && viewItem == item", "group": "navigation@0" },
+        { "command": "sessionBoard.deleteItem", "when": "view == sessionBoard.sessions && viewItem == item", "group": "delete" },
+        { "command": "sessionBoard.describe", "when": "view == sessionBoard.sessions && viewItem == session", "group": "inline@1" },
+        { "command": "sessionBoard.describe", "when": "view == sessionBoard.sessions && viewItem == session", "group": "navigation@0" },
+        { "command": "sessionBoard.note", "when": "view == sessionBoard.sessions && (viewItem == session || viewItem == item)", "group": "inline@2" },
+        { "command": "sessionBoard.note", "when": "view == sessionBoard.sessions && (viewItem == session || viewItem == item)", "group": "navigation@1" },
+        { "command": "sessionBoard.move", "when": "view == sessionBoard.sessions && viewItem == session", "group": "inline@3" },
+        { "command": "sessionBoard.move", "when": "view == sessionBoard.sessions && viewItem == session", "group": "navigation@1" },
+        { "command": "sessionBoard.copy", "when": "view == sessionBoard.sessions && viewItem == session", "group": "navigation@2" },
+        { "command": "sessionBoard.rename", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "navigation@2" },
+        { "command": "sessionBoard.delete", "when": "view == sessionBoard.sessions && viewItem == feature", "group": "delete" }
+      ],
+      "commandPalette": [
+        { "command": "sessionBoard.newChat", "when": "false" },
+        { "command": "sessionBoard.addItem", "when": "false" },
+        { "command": "sessionBoard.editItem", "when": "false" },
+        { "command": "sessionBoard.deleteItem", "when": "false" },
+        { "command": "sessionBoard.describe", "when": "false" },
+        { "command": "sessionBoard.note", "when": "false" },
+        { "command": "sessionBoard.cancelNewChat", "when": "sessionBoard.waitingForChat" },
+        { "command": "sessionBoard.open", "when": "false" },
+        { "command": "sessionBoard.loadMore", "when": "false" },
+        { "command": "sessionBoard.move", "when": "false" },
+        { "command": "sessionBoard.copy", "when": "false" },
+        { "command": "sessionBoard.rename", "when": "false" },
+        { "command": "sessionBoard.delete", "when": "false" }
+      ]
+    }
+  }
+}

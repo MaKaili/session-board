@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import colorsys
 import json
 import re
 import sqlite3
 import subprocess
 import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -86,6 +88,36 @@ class Source:
         return rows, data["warnings"]
 
 
+def source_colors(sources: list[Source]) -> dict[str, dict[str, str]]:
+    """Share the same environment palette between the web and VS Code views."""
+    def shade(hue: float, lightness: float) -> str:
+        rgb = colorsys.hls_to_rgb(hue / 360, lightness, 0.86)
+        return "#" + "".join(f"{round(c * 255):02x}" for c in rgb)
+
+    # Reserve blue for the host. Resolve collisions by name, independent of
+    # session order, scan results, and whether a mount is currently reachable.
+    palette = [331, 181, 30, 153, 51, 5, 267, 91]
+    used = {207}
+    colors = {}
+    for source in sorted(sources, key=lambda s: s.name):
+        hue = 207
+        if source.kind != "local":
+            start = zlib.crc32(source.name.encode()) % len(palette)
+            for hue in palette[start:] + palette[:start]:
+                if hue not in used:
+                    break
+            else:
+                # Split the largest remaining hue interval for additional sources.
+                ordered = sorted(used)
+                ordered.append(ordered[0] + 360)
+                gap, left = max((b - a, a) for a, b in zip(ordered, ordered[1:]))
+                hue = (left + gap / 2) % 360
+            used.add(hue)
+
+        colors[source.name] = {"dark": shade(hue, 0.69), "light": shade(hue, 0.31)}
+    return colors
+
+
 class Board:
     def __init__(self, sources: list[Source], directory: Path):
         self.sources = sources
@@ -99,11 +131,17 @@ class Board:
             ThreadPoolExecutor(max_workers=min(6, len(self.sources))) as pool,
         ):
             sessions, statuses = {}, []
+            colors = source_colors(self.sources)
             for source, (rows, warnings) in zip(
                 self.sources, pool.map(Source.refresh, self.sources)
             ):
                 statuses.append(
-                    {"name": source.name, "kind": source.kind, "warnings": warnings[:3]}
+                    {
+                        "name": source.name,
+                        "kind": source.kind,
+                        "warnings": warnings[:3],
+                        "colors": colors[source.name],
+                    }
                 )
                 for row in rows.values():
                     # Bind mounts can expose one transcript twice. A feature follows
@@ -117,7 +155,8 @@ class Board:
                         sessions[key] = {**row, "key": key, "sources": names}
             self.session_keys = set(sessions)
             return {
-                "sessions": sorted(sessions.values(), key=lambda s: -s["updated"]),
+                # Keep page boundaries stable when several logs share a timestamp.
+                "sessions": sorted(sessions.values(), key=lambda s: (-s["updated"], s["key"])),
                 "sources": statuses,
                 **self.store.snapshot(),
             }
