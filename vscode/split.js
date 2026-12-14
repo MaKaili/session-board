@@ -1,0 +1,176 @@
+"use strict";
+
+const {randomUUID} = require("node:crypto");
+const {checkSession, providerExtension, providerNames} = require("./sessions");
+
+const codexEditor = "chatgpt.conversationEditor";
+const newCodexPath = "/extension/panel/new";
+const claudeCommand = "claude-vscode.editor.open";
+
+/** 新建页发出首条消息后资源地址仍可能不变，直到关闭该页都无法可靠区分消息来源。 */
+function hasNewCodexPanel(groups) {
+  return groups.all.some(group => group.tabs.some(({input}) =>
+    input?.viewType === codexEditor && input.uri?.path === newCodexPath));
+}
+
+/** 在一个菜单里选择已有对话，或按指定布局新建一组空白对话。 */
+async function chooseSplit(vscode, pickSessions) {
+  const choices = [{label: "$(history) 选择已有会话…", description: "可混选 Codex 和 Claude Code"}];
+  for (const [provider, name] of Object.entries(providerNames)) {
+    choices.push(
+      {label: "新建 " + name, kind: vscode.QuickPickItemKind.Separator},
+      {label: "$(split-horizontal) 左右两格", provider, count: 2},
+      {label: "$(split-vertical) 上下两格", provider, count: 2, below: true},
+      {label: "$(layout-sidebar-left) 左一右二", provider, count: 3},
+      {label: "$(layout) 四宫格", provider, count: 4},
+      {label: "$(arrow-right) 在右侧加一格", provider, count: 1},
+      {label: "$(arrow-down) 在下方加一格", provider, count: 1, below: true},
+    );
+  }
+  const pick = await vscode.window.showQuickPick(choices, {title: "分屏对话", placeHolder: "选择已有会话，或新建独立对话"});
+  if (!pick) return;
+  if (!pick.provider) {
+    const sessions = await pickSessions();
+    if (sessions?.length) return {sessions};
+    return;
+  }
+  return {provider: pick.provider, count: pick.count, below: pick.below};
+}
+
+/** 只接受当前环境可以接续的会话，同一工具的同一会话在一次操作中只开一次。 */
+function chatTargets({sessions, provider, count}) {
+  let targets;
+  if (sessions) {
+    const unique = new Map();
+    for (const row of sessions) {
+      checkSession(row);
+      if (!row.sources.includes("当前环境")) throw new Error("挂载目录仅供读取，请在会话所在的环境中分屏。");
+      unique.set(row.provider + ":" + row.id, {provider: row.provider, id: row.id});
+    }
+    targets = [...unique.values()];
+  } else {
+    targets = Array.from({length: count}, () => ({provider}));
+  }
+  if (!targets.length || targets.length > 4) throw new Error("一次请选择 1 到 4 条会话，还可继续向右或向下分屏。");
+  return targets;
+}
+
+/** 创建分栏前检查全部扩展，避免缺少某个工具时只打开一半。 */
+async function prepareEditors(vscode, targets) {
+  for (const provider of new Set(targets.map(t => t.provider))) {
+    const extension = providerExtension(vscode, provider);
+    const contributions = extension.packageJSON.contributes;
+    if (provider === "codex" && !contributions?.customEditors?.some(e => e.viewType === codexEditor)) {
+      throw new Error("当前 Codex 版本未提供会话编辑器，请更新扩展后重试。");
+    }
+    if (provider === "claude" && !contributions?.commands?.some(c => c.command === claudeCommand)) {
+      throw new Error("当前 Claude Code 版本未提供分屏命令，请更新扩展后重试。");
+    }
+    await extension.activate();
+  }
+}
+
+/** 仅拆分当前编辑区，保留周围分栏、已打开的文件和未保存的编辑。 */
+async function splitGroups(vscode, count, below, created) {
+  const groups = vscode.window.tabGroups;
+  const first = groups.activeTabGroup;
+
+  /** 用分栏对象跟踪位置，插入新分栏后 VS Code 会重新编号。 */
+  async function add(down) {
+    const before = groups.all;
+    await vscode.commands.executeCommand(down ? "workbench.action.newGroupBelow" : "workbench.action.newGroupRight");
+    const next = groups.activeTabGroup;
+    if (before.includes(next) || next.tabs.length) throw new Error("未能创建空白分栏，请检查编辑区布局。");
+    created.push(next);
+    return next;
+  }
+
+  if (count === 1) return [first.tabs.length ? await add(below) : first];
+  const right = await add(below);
+  if (count === 2) return [first, right];
+  const bottomRight = await add(true);
+  if (count === 3) return [first, right, bottomRight];
+  await vscode.commands.executeCommand("workbench.action.focusLeftGroup");
+  if (groups.activeTabGroup !== first) throw new Error("分栏位置已变化，请重试。");
+  const bottomLeft = await add(true);
+  return [first, right, bottomLeft, bottomRight];
+}
+
+/** Claude 的命令可能先返回，稍后 VS Code 才发布标签页到达事件。 */
+function waitForClaude(groups, group) {
+  const ready = () => groups.all.includes(group) && group.activeTab?.input?.viewType?.endsWith("claudeVSCodePanel");
+  if (ready()) return;
+  return new Promise((resolve, reject) => {
+    const listener = groups.onDidChangeTabs(() => { if (ready()) finish(); });
+    const timer = setTimeout(finish, 3000);
+    /** 只在分栏就绪或超时后释放监听器。 */
+    function finish() {
+      clearTimeout(timer);
+      listener.dispose();
+      if (ready()) resolve();
+      else reject(new Error("Claude Code 未在目标分栏打开。若会话已在侧栏或其他标签页中打开，请先关闭原会话再试。"));
+    }
+  });
+}
+
+/** 直接交给原生对话编辑器，输入、发送、暂停和历史都由各自的扩展管理。 */
+async function openEditor(vscode, group, {provider, id}) {
+  const groups = vscode.window.tabGroups;
+  if (!groups.all.includes(group)) throw new Error("分栏已关闭，请重新选择会话。");
+  if (provider === "codex") {
+    // 新建页没有会话 ID。不同的资源地址可防止 VS Code 合并尚未发送的草稿。
+    const uri = vscode.Uri.from({
+      scheme: "openai-codex", authority: "route",
+      path: id ? "/local/" + id : newCodexPath,
+      query: id ? "" : "sessionBoard=" + randomUUID(),
+    });
+    await vscode.commands.executeCommand("vscode.openWith", uri, codexEditor, {
+      viewColumn: group.viewColumn, preview: false, preserveFocus: false,
+    });
+    return;
+  }
+  // 第二个参数是首条消息，必须留空。第三个指定分栏，第五个要求完整编辑器。
+  await vscode.commands.executeCommand(claudeCommand, id, undefined, group.viewColumn, undefined, true);
+  await waitForClaude(groups, group);
+}
+
+/** 历史会话已有独立分栏时原地复用。同栏中的其他会话仍需分开。 */
+function placeChats(groups, targets) {
+  const reuse = new Map(), pending = [];
+  for (const target of targets) {
+    const group = target.provider === "codex" && target.id && groups.all.find(g => g.tabs.some(({input}) =>
+      input?.viewType === codexEditor && input.uri?.scheme === "openai-codex" &&
+      input.uri.authority === "route" && input.uri.path === "/local/" + target.id));
+    if (group && !reuse.has(group)) reuse.set(group, target);
+    else pending.push(target);
+  }
+  // 新布局占用当前栏，先为当前栏已打开的会话留出第一格。
+  const active = groups.activeTabGroup;
+  if (pending.length && reuse.has(active)) {
+    pending.unshift(reuse.get(active));
+    reuse.delete(active);
+  }
+  return {reuse, pending};
+}
+
+/** 分屏失败时只回收本次新建且仍为空的格子，不关闭已打开的对话。 */
+async function openSplit(vscode, request) {
+  const targets = chatTargets(request);
+  await prepareEditors(vscode, targets);
+  const groups = vscode.window.tabGroups;
+  const {reuse, pending} = placeChats(groups, targets);
+  const created = [];
+  try {
+    if (pending.length) {
+      const panes = await splitGroups(vscode, pending.length, request.below, created);
+      for (const [i, target] of pending.entries()) await openEditor(vscode, panes[i], target);
+    }
+    for (const [group, target] of reuse) await openEditor(vscode, group, target);
+  } finally {
+    for (const group of created.reverse()) {
+      if (groups.all.includes(group) && !group.tabs.length) await groups.close(group, true);
+    }
+  }
+}
+
+module.exports = {chooseSplit, openSplit, hasNewCodexPanel};
