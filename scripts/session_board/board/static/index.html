@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>会话看板 · Codex &amp; Claude Code</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <button class="iconbtn mobile-menu" id="openNav" aria-label="打开侧栏" data-icon="menu"></button>
+    <div class="brand"><span class="mark" data-icon="layers"></span>会话看板</div>
+    <div class="actions">
+      <span id="sync" role="status">正在同步</span>
+      <button class="iconbtn" id="refresh" data-icon="refresh" title="立即刷新" aria-label="立即刷新"></button>
+      <span class="divide"></span>
+      <button id="sources" data-icon="server">数据源</button>
+      <button id="create" class="primary" data-icon="plus">新建功能</button>
+    </div>
+  </header>
+  <main>
+    <button id="shade" aria-label="关闭侧栏"></button>
+    <aside id="nav">
+      <nav id="views" aria-label="会话范围"></nav>
+      <div class="section-title">功能分组<button class="iconbtn" id="newGroup" data-icon="plus" aria-label="新建功能分组"></button></div>
+      <div id="groups" class="scroll"></div>
+      <div class="section-title">运行环境<button id="resetSource" class="quiet" hidden>重置</button></div>
+      <div id="environments" class="scroll"></div>
+      <div class="local" data-icon="shield">仅本机可见</div>
+    </aside>
+    <section class="list">
+      <div class="filters">
+        <div class="line">
+          <h1 id="listTitle">全部会话</h1>
+          <span id="resultCount"></span>
+          <button id="layout" class="quiet" data-icon="layers" hidden>按功能</button>
+          <button id="multi" class="quiet" data-icon="checks">多选</button>
+        </div>
+        <div class="toolbar">
+          <div id="tabs" aria-label="按工具筛选">
+            <button data-provider="" class="active">全部</button>
+            <button data-provider="codex" data-icon="codex">Codex</button>
+            <button data-provider="claude" data-icon="claude">Claude Code</button>
+          </div>
+          <label class="search" data-icon="search">
+            <input type="search" id="query" placeholder="搜索会话、项目或分支" autocomplete="off" aria-label="搜索会话、项目或分支">
+            <kbd>/</kbd>
+          </label>
+        </div>
+      </div>
+      <div id="sessions" class="scroll"><div class="empty">正在读取本地会话…</div></div>
+      <div id="batch" hidden>
+        <button id="selectAll" class="quiet">全选</button>
+        <span id="selection"></span>
+        <button id="move" class="primary" data-icon="folder">移动到</button>
+      </div>
+    </section>
+  </main>
+  <dialog id="modal" aria-labelledby="modalTitle">
+    <div class="line">
+      <h2 id="modalTitle"></h2>
+      <button id="close" class="iconbtn" aria-label="关闭" data-icon="close"></button>
+    </div>
+    <div id="body"></div>
+    <div id="error" role="alert"></div>
+  </dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

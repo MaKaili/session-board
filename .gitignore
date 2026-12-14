@@ -1,0 +1,38 @@
+# Local session data and database sidecars
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.jsonl
+groups.json
+.session-board/
+.local/
+.codex/
+.claude/
+*.log
+
+# Local credentials and editor settings
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+auth.json
+credentials.json
+.vscode/
+.idea/
+.DS_Store
+
+# Python and build outputs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.pyz
+dist/
+build/
