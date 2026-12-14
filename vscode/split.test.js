@@ -42,8 +42,14 @@ function workbench() {
       if (contributes) return {packageJSON: {contributes}, async activate() {}};
     }},
     commands: {async executeCommand(command, ...args) {
+      // 模拟 VS Code 默认将同一排的等宽分栏一起平分。
+      if (command === "vscode.getEditorLayout") {
+        return {orientation: 0, groups: columns.map(() => ({size: 1200 / columns.length}))};
+      }
       calls.push([command, ...args]);
-      if (command === "workbench.action.focusLeftGroup") {
+      if (command === "vscode.setEditorLayout") {
+        assert.equal(args[0].groups.length, columns.length);
+      } else if (command === "workbench.action.focusLeftGroup") {
         groups.activeTabGroup = first;
       } else if (["workbench.action.newGroupRight", "workbench.action.newGroupBelow"].includes(command)) {
         const next = {tabs: []};
@@ -164,6 +170,47 @@ test("手动解锁后，重新打开同一对话或在旁边加一格都不重�
   assert.equal(columns[0].locked, false);
   assert.equal(columns[1].locked, true);
   assert.equal(calls.filter(([name]) => name === "workbench.action.lockEditorGroup").length, 1);
+});
+
+test("在中间对话右侧插入一格，只有选中的对话让出一半宽度", async () => {
+  const {api, groups, columns, calls} = workbench();
+  columns[0].tabs.push({input: {}, isDirty: true});
+  await openSplit(api, {sessions: [row("one")]});
+  await openSplit(api, {sessions: [row("two")]});
+  const [code, first, second] = columns;
+  groups.activeTabGroup = first;
+  calls.length = 0;
+  await openSplit(api, {sessions: [row("three")]});
+  assert.equal(columns[0], code);
+  assert.equal(columns[1], first);
+  assert.equal(columns[3], second);
+  assert.equal(columns[2].activeTab.input.uri.path, "/local/three");
+  assert.ok(columns[2].locked);
+  assert.deepEqual(calls.find(([name]) => name === "vscode.setEditorLayout")[1],
+    {orientation: 0, groups: [1 / 3, 1 / 6, 1 / 6, 1 / 3].map(size => ({size}))});
+});
+
+test("扩展启动或读取布局期间焦点切换，取消操作并保留原来的两栏", async () => {
+  for (const stage of ["activate", "before", "after"]) {
+    const {api, groups, columns, calls} = workbench();
+    await openSplit(api, {provider: "codex", count: 2});
+    const original = [...columns];
+    const extension = api.extensions.getExtension("openai.chatgpt");
+    api.extensions.getExtension = () => ({...extension, async activate() {
+      if (stage === "activate") groups.activeTabGroup = columns[0];
+    }});
+    const execute = api.commands.executeCommand;
+    api.commands.executeCommand = async (command, ...args) => {
+      const result = await execute(command, ...args);
+      if (command === "vscode.getEditorLayout" && stage === (columns.length === 2 ? "before" : "after")) {
+        groups.activeTabGroup = columns[0];
+      }
+      return result;
+    };
+    await assert.rejects(openSplit(api, {provider: "codex", count: 1}), /分栏位置已变化/);
+    assert.deepEqual(columns, original);
+    assert.ok(!calls.some(([name]) => name === "vscode.setEditorLayout"));
+  }
 });
 
 test("关闭最后一个对话会释放空栏，其他标签关闭或用户自己加的锁不受影响", async () => {

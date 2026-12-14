@@ -2,7 +2,7 @@
   "name": "session-board",
   "displayName": "会话看板 · Session Board",
   "description": "按功能整理 Codex 和 Claude Code 会话，在同一屏幕上并排打开多个独立对话。",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "publisher": "local-session-board",
   "private": true,
   "engines": { "vscode": "^1.90.0" },
@@ -13,7 +13,7 @@
   },
   "main": "./extension.js",
   "activationEvents": ["onFileSystem:session-board-note"],
-  "files": ["extension.js", "sessions.js", "split.js", "new-chat.js", "notes.js", "board.pyz", "board.svg"],
+  "files": ["extension.js", "sessions.js", "split.js", "layout.js", "new-chat.js", "notes.js", "board.pyz", "board.svg"],
   "contributes": {
     "viewsContainers": {
       "activitybar": [
