@@ -6,6 +6,17 @@ const {checkSession, providerExtension, providerNames} = require("./sessions");
 const codexEditor = "chatgpt.conversationEditor";
 const newCodexPath = "/extension/panel/new";
 const claudeCommand = "claude-vscode.editor.open";
+const autoLockedChats = new WeakMap();
+
+/** VS Code 会保留最后一个空栏及其锁。仅在对应对话关闭时还原看板锁过的空栏。 */
+function releaseEmptyChatGroup(vscode, {closed}) {
+  if (!closed.length) return;
+  const groups = vscode.window.tabGroups;
+  const group = groups.activeTabGroup;
+  if (groups.all.length !== 1 || group.tabs.length || !closed.includes(autoLockedChats.get(group))) return;
+  autoLockedChats.delete(group);
+  return vscode.commands.executeCommand("workbench.action.unlockEditorGroup");
+}
 
 /** 新建页发出首条消息后资源地址仍可能不变，直到关闭该页都无法可靠区分消息来源。 */
 function hasNewCodexPanel(groups) {
@@ -96,18 +107,22 @@ async function splitGroups(vscode, count, below, created) {
   return [first, right, bottomLeft, bottomRight];
 }
 
-/** Claude 的命令可能先返回，稍后 VS Code 才发布标签页到达事件。 */
+/** Claude 的标签页和所在分栏分两次激活，锁定前要等到焦点切换完成。 */
 function waitForClaude(groups, group) {
-  const ready = () => groups.all.includes(group) && group.activeTab?.input?.viewType?.endsWith("claudeVSCodePanel");
+  const opened = () => groups.all.includes(group) && group.activeTab?.input?.viewType?.endsWith("claudeVSCodePanel");
+  const ready = () => groups.activeTabGroup === group && opened();
   if (ready()) return;
   return new Promise((resolve, reject) => {
-    const listener = groups.onDidChangeTabs(() => { if (ready()) finish(); });
+    const check = () => { if (ready()) finish(); };
+    const tabs = groups.onDidChangeTabs(check);
+    const panes = groups.onDidChangeTabGroups(check);
     const timer = setTimeout(finish, 3000);
-    /** 只在分栏就绪或超时后释放监听器。 */
+    /** 若用户已切到其他栏，保留已打开的对话，不强行夺回焦点。 */
     function finish() {
       clearTimeout(timer);
-      listener.dispose();
-      if (ready()) resolve();
+      tabs.dispose();
+      panes.dispose();
+      if (opened()) resolve();
       else reject(new Error("Claude Code 未在目标分栏打开。若会话已在侧栏或其他标签页中打开，请先关闭原会话再试。"));
     }
   });
@@ -117,6 +132,7 @@ function waitForClaude(groups, group) {
 async function openEditor(vscode, group, {provider, id}) {
   const groups = vscode.window.tabGroups;
   if (!groups.all.includes(group)) throw new Error("分栏已关闭，请重新选择会话。");
+  const wasEmpty = group.tabs.length === 0;
   if (provider === "codex") {
     // 新建页没有会话 ID。不同的资源地址可防止 VS Code 合并尚未发送的草稿。
     const uri = vscode.Uri.from({
@@ -127,11 +143,19 @@ async function openEditor(vscode, group, {provider, id}) {
     await vscode.commands.executeCommand("vscode.openWith", uri, codexEditor, {
       viewColumn: group.viewColumn, preview: false, preserveFocus: false,
     });
-    return;
+    const input = group.activeTab?.input;
+    if (input?.viewType !== codexEditor || input.uri?.toString() !== uri.toString()) return;
+  } else {
+    // 第二个参数是首条消息，必须留空。第三个指定分栏，第五个要求完整编辑器。
+    await vscode.commands.executeCommand(claudeCommand, id, undefined, group.viewColumn, undefined, true);
+    await waitForClaude(groups, group);
   }
-  // 第二个参数是首条消息，必须留空。第三个指定分栏，第五个要求完整编辑器。
-  await vscode.commands.executeCommand(claudeCommand, id, undefined, group.viewColumn, undefined, true);
-  await waitForClaude(groups, group);
+
+  // 锁定命令只作用于当前栏。仅在空栏首次打开独立对话时执行，尊重之后的手动解锁。
+  if (wasEmpty && group.tabs.length === 1 && groups.activeTabGroup === group) {
+    autoLockedChats.set(group, group.activeTab);
+    await vscode.commands.executeCommand("workbench.action.lockEditorGroup");
+  }
 }
 
 /** 历史会话已有独立分栏时原地复用。同栏中的其他会话仍需分开。 */
@@ -173,4 +197,4 @@ async function openSplit(vscode, request) {
   }
 }
 
-module.exports = {chooseSplit, openSplit, hasNewCodexPanel};
+module.exports = {chooseSplit, openSplit, hasNewCodexPanel, releaseEmptyChatGroup};

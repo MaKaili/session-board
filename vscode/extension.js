@@ -4,7 +4,7 @@ const vscode = require("vscode");
 const {setTimeout: delay} = require("node:timers/promises");
 const { Backend, groupSessions, folderChildren, openSession, providerNames } = require("./sessions");
 const {createCodexChat} = require("./new-chat");
-const {chooseSplit, openSplit, hasNewCodexPanel} = require("./split");
+const {chooseSplit, openSplit, hasNewCodexPanel, releaseEmptyChatGroup} = require("./split");
 const {registerNotes} = require("./notes");
 const { window, commands, workspace } = vscode;
 const project = row => row.cwd.split(/[\\/]/).filter(Boolean).pop() || "";
@@ -421,6 +421,7 @@ function activate(context) {
     commands.registerCommand("sessionBoard.refresh", refresh),
     commands.registerCommand("sessionBoard.cancelNewChat", cancelNewChat),
     window.tabGroups.onDidChangeTabs(stopAmbiguousGrouping),
+    window.tabGroups.onDidChangeTabs(event => releaseEmptyChatGroup(vscode, event)),
     view.onDidChangeCheckboxState(async event => {
       try {
         for (const [row, state] of event.items) {
