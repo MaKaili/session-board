@@ -107,6 +107,8 @@ input { min-width: 0; border: none; background: transparent; width: 100%; height
 input::placeholder { color: #88909a; }
 kbd { font: 12px var(--mono); border: 1px solid #41454a; border-radius: 4px; padding: 2px 5px; }
 #sessions { flex: 1; padding: 0 var(--pad) 20px; }
+#loadMore { display: flex; margin: 18px auto 0; color: var(--mint); padding: 8px 16px; }
+#loadMore span { color: var(--faint); font-size: 12px; }
 .feature-header, .day {
   display: flex; margin: 18px 0 4px; width: 100%; padding: 8px 10px; background: #222529;
   color: #e0e4e8; font-weight: 550; justify-content: flex-start; gap: 9px; border-radius: 7px;
@@ -144,6 +146,11 @@ time { font-variant-numeric: tabular-nums; width: 48px; text-align: right; }
 .row-actions .iconbtn:hover { background: #323939; color: var(--mint); }
 .check { width: 15px; height: 15px; border: 1px solid var(--dim); border-radius: 4px; display: grid; place-items: center; }
 .check svg { width: 13px; height: 13px; stroke-width: 3; background: var(--mint); color: var(--base); }
+.task { padding: 4px 12px; gap: 6px; }
+.task-title { display: block; min-width: 0; flex: 1; text-align: left; padding: 8px 4px; }
+.task-title > .truncate { display: block; }
+.task [aria-checked="true"] + button { color: var(--faint); }
+.task [aria-checked="true"] + button > .truncate { text-decoration: line-through; }
 #batch { margin-top: auto; border-top: 1px solid var(--line); padding: 12px var(--pad); display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--faint); }
 #batch .primary { margin-left: auto; }
 pre { font: 13px/1.65 var(--mono); border: 1px solid var(--line); background: #141618; padding: 15px; border-radius: 8px; color: #d3dee2; margin: 8px 0; overflow: auto; }
@@ -154,6 +161,9 @@ dialog::backdrop { background: #050608a8; }
 #body { padding-top: 16px; }
 #body p { font-size: 13px; line-height: 1.8; color: #b1b8c0; margin: 6px 0 12px; overflow-wrap: anywhere; }
 #body input { background: var(--base); border: 1px solid #44484d; border-radius: 6px; padding: 0 10px; margin: 6px 0 16px; }
+#body textarea { display: block; width: 100%; resize: vertical; background: var(--base); color: inherit;
+  border: 1px solid #44484d; border-radius: 6px; padding: 10px; margin: 6px 0 16px; font: inherit; line-height: 1.6; }
+#body textarea:focus-visible { outline: 2px solid var(--mint); outline-offset: -1px; }
 #body .navitem { margin: 3px 0; }
 #body .navitem:hover { background: #31363b; }
 #body pre { margin-bottom: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -192,7 +202,7 @@ dialog::backdrop { background: #050608a8; }
   .session { flex-wrap: wrap; gap: 6px; padding: 12px 4px; }
   .session > svg { width: 20px; height: 20px; }
   .session-title { font-size: 14px; }
-  .origin { width: 100%; padding: 0 100px 0 26px; display: flex; gap: 10px; }
+  .origin { width: 100%; padding: 0 124px 0 26px; display: flex; gap: 10px; }
   .origin > span:first-child { font-size: 12px; }
   time { order: -1; position: absolute; right: 5px; top: 13px; }
   .session-name { margin-right: 50px; }

@@ -21,6 +21,21 @@ def feature_name(value: object) -> str:
     return value.strip()
 
 
+def short_text(value: object, *, optional=False) -> str:
+    if not isinstance(value, str) or any(c in value for c in "\n\r\0"):
+        raise ValueError("请填写单行文字")
+    value = value.strip()
+    if len(value) > 160 or not (optional or value):
+        raise ValueError("请输入 1 到 160 个字符的事项或子功能描述")
+    return value
+
+
+def note_text(value: object) -> str:
+    if not isinstance(value, str) or "\0" in value or len(value) > 32000:
+        raise ValueError("备注需为不超过 32000 个字符的文字")
+    return value
+
+
 class GroupStore:
     """Keep feature membership independent of the currently reachable sources."""
 
@@ -35,6 +50,20 @@ class GroupStore:
             db.execute("""CREATE TABLE IF NOT EXISTS board_state (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     revision INTEGER NOT NULL CHECK (revision >= 0)
+                )""")
+            # Apply these additions to existing boards too. Notes follow the
+            # transcript, even when it moves or a mounted source is offline.
+            db.execute("""CREATE TABLE IF NOT EXISTS session_notes (
+                    session_key TEXT PRIMARY KEY NOT NULL,
+                    description TEXT NOT NULL,
+                    note TEXT NOT NULL
+                )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS feature_items (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    feature_id TEXT NOT NULL REFERENCES features(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    note TEXT NOT NULL,
+                    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1))
                 )""")
             if db.execute("SELECT 1 FROM board_state WHERE id = 1").fetchone():
                 return
@@ -136,7 +165,71 @@ class GroupStore:
             "SELECT feature_id, session_key FROM feature_sessions ORDER BY feature_id, sort_order"
         ):
             groups[feature]["keys"].append(key)
-        return {"revision": revision, "groups": list(groups.values())}
+        for feature, item, title, note, done in db.execute(
+            "SELECT feature_id, id, title, note, done FROM feature_items ORDER BY done, rowid"
+        ):
+            groups[feature].setdefault("items", []).append(
+                {"id": item, "title": title, "note": note, "done": bool(done)}
+            )
+        result = {"revision": revision, "groups": list(groups.values())}
+        annotations = {
+            key: {"description": description, "note": note}
+            for key, description, note in db.execute(
+                "SELECT session_key, description, note FROM session_notes"
+            )
+        }
+        if annotations:
+            result["annotations"] = annotations
+        return result
+
+    @staticmethod
+    def _annotate(db: sqlite3.Connection, key: str, data: dict) -> None:
+        if "description" not in data and "note" not in data:
+            raise ValueError("请填写子功能描述或备注")
+        description, note = db.execute(
+            "SELECT description, note FROM session_notes WHERE session_key = ?", (key,)
+        ).fetchone() or ("", "")
+        description = short_text(data.get("description", description), optional=True)
+        note = note_text(data.get("note", note))
+        if not description and not note:
+            db.execute("DELETE FROM session_notes WHERE session_key = ?", (key,))
+        else:
+            db.execute(
+                """INSERT INTO session_notes (session_key, description, note) VALUES (?, ?, ?)
+                   ON CONFLICT(session_key) DO UPDATE SET
+                       description = excluded.description, note = excluded.note""",
+                (key, description, note),
+            )
+
+    @staticmethod
+    def _edit_item(db: sqlite3.Connection, target: str, data: dict) -> None:
+        if data["action"] == "addItem":
+            db.execute(
+                "INSERT INTO feature_items (id, feature_id, title, note) VALUES (?, ?, ?, ?)",
+                (uuid4().hex, target, short_text(data.get("title")), note_text(data.get("note", ""))),
+            )
+            return
+        item = data.get("itemId")
+        if not isinstance(item, str):
+            raise ValueError("找不到该事项")
+        row = db.execute(
+            "SELECT title, note, done FROM feature_items WHERE id = ? AND feature_id = ?",
+            (item, target),
+        ).fetchone()
+        if not row:
+            raise ValueError("找不到该事项")
+        if data["action"] == "deleteItem":
+            db.execute("DELETE FROM feature_items WHERE id = ?", (item,))
+            return
+        title = short_text(data.get("title", row[0]))
+        note = note_text(data.get("note", row[1]))
+        done = data.get("done", bool(row[2]))
+        if not isinstance(done, bool):
+            raise ValueError("事项的完成状态无效")
+        db.execute(
+            "UPDATE feature_items SET title = ?, note = ?, done = ? WHERE id = ?",
+            (title, note, done, item),
+        )
 
     def snapshot(self) -> dict:
         with self._transaction() as db:
@@ -159,7 +252,10 @@ class GroupStore:
                 not isinstance(k, str) or k not in available for k in keys
             ):
                 raise ValueError("所选会话已变化，请刷新")
-            if action == "create":
+            if action == "annotate":
+                if len(keys) != 1:
+                    raise ValueError("请选择一条会话")
+            elif action == "create":
                 target = uuid4().hex
             elif not (action == "move" and target is None) and (
                 not isinstance(target, str)
@@ -169,7 +265,11 @@ class GroupStore:
             ):
                 raise ValueError("找不到该功能")
 
-            if action in ("create", "rename"):
+            if action == "annotate":
+                self._annotate(db, keys[0], data)
+            elif action in ("addItem", "updateItem", "deleteItem"):
+                self._edit_item(db, target, data)
+            elif action in ("create", "rename"):
                 name = feature_name(data.get("name"))
                 if db.execute(
                     "SELECT 1 FROM features WHERE name = ? AND id <> ?", (name, target)
@@ -186,6 +286,10 @@ class GroupStore:
                         "UPDATE features SET name = ? WHERE id = ?", (name, target)
                     )
             elif action == "delete":
+                if data.get("deleteItems") is not True and db.execute(
+                    "SELECT 1 FROM feature_items WHERE feature_id = ?", (target,)
+                ).fetchone():
+                    raise ValueError("该功能还有事项，请先确认删除事项")
                 db.execute("DELETE FROM features WHERE id = ?", (target,))
             elif action != "move" or not keys:
                 raise ValueError("请选择要移动的会话")
